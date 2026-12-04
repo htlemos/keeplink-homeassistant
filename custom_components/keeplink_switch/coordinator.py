@@ -39,6 +39,7 @@ class KeeplinkCoordinator(DataUpdateCoordinator):
         self.session = session
         self.mac_address = None
         self.device_info = {}
+        self.has_poe = None  # Auto-detected: True (PoE switch), False (Non-PoE switch)
 
         # Intervals tracking
         self.scan_interval = scan_interval
@@ -84,27 +85,8 @@ class KeeplinkCoordinator(DataUpdateCoordinator):
         try:
             async with async_timeout.timeout(30):
 
-                # --- POE DATA FETCH (Strictly Physical Ports 1-8) ---
-                if update_poe:
-                    poe_sys_data = await self._fetch_page(
-                        ENDPOINT_PSE_SYSTEM, headers, cookies, self._parse_pse_system
-                    )
-                    data.update(poe_sys_data)
-
-                    poe_port_data = await self._fetch_page(
-                        ENDPOINT_PSE_PORT, headers, cookies, self._parse_pse_port
-                    )
-
-                    # Abort setup if PoE data is missing during a cold boot
-                    if not poe_port_data or not poe_port_data.get("ports"):
-                        raise UpdateFailed("PoE controller is still booting and hasn't populated port data.")
-
-                    self._deep_merge_ports(data, poe_port_data)
-                    self.last_poe_update = current_time
-
-                # --- GENERAL DATA FETCH ---
-                if update_general:
-                    # 1. Fetch System Info
+                # --- 1. GENERAL DATA & AUTH RECOVERY FIRST ---
+                if update_general or "mac" not in data:
                     info_data = await self._fetch_page(ENDPOINT_INFO, headers, cookies, self._parse_info)
 
                     # RECOVERY LOGIC: If we didn't get a MAC, the switch might be locked/rebooted.
@@ -116,15 +98,26 @@ class KeeplinkCoordinator(DataUpdateCoordinator):
 
                     data.update(info_data)
 
-                    # 2. Fetch Physical Panel Link State (panel.cgi) - Works for all physical ports 1..9
+                    if "mac" in data:
+                        self.mac_address = data["mac"]
+                        self.device_info = {
+                            "manufacturer": "Keeplink",
+                            "model": data.get("model", "Unknown Model"),
+                            "sw_version": data.get("firmware", "Unknown"),
+                            "hw_version": data.get("hardware", "Unknown"),
+                        }
+                    else:
+                        raise UpdateFailed("MAC address not found. Switch is still booting or auth rejected.")
+
+                    # Physical Panel Link State (panel.cgi)
                     panel_data = await self._fetch_page(ENDPOINT_PANEL, headers, cookies, self._parse_panel)
                     self._deep_merge_ports(data, panel_data)
 
-                    # 3. Fetch Trunk Group Configuration (trunk.cgi?page=group)
+                    # Trunk Group Configuration (trunk.cgi?page=group)
                     trunk_data = await self._fetch_page(ENDPOINT_TRUNK, headers, cookies, self._parse_trunk_group)
                     data["trunks"] = trunk_data
 
-                    # 4. Fetch Logical Interface Settings & Stats (Fresh dict so trunk changes clear stale keys)
+                    # Logical Interface Settings & Stats
                     interfaces_dict = {}
                     settings_data = await self._fetch_page(
                         ENDPOINT_PORT_SETTINGS, headers, cookies, self._parse_port_settings
@@ -138,9 +131,8 @@ class KeeplinkCoordinator(DataUpdateCoordinator):
 
                     data["interfaces"] = interfaces_dict
 
-                    # 5. Synchronize physical ports with their trunk membership and standalone stats
+                    # Synchronize physical ports with trunk membership and standalone stats
                     for port_num, p_dict in data["ports"].items():
-                        # Identify if this physical port belongs to an active Trunk
                         assigned_trunk = None
                         for trunk_id, t_info in trunk_data.items():
                             if t_info.get("active") and port_num in t_info.get("member_list", []):
@@ -148,11 +140,9 @@ class KeeplinkCoordinator(DataUpdateCoordinator):
                                 break
                         p_dict["trunk_group"] = assigned_trunk
 
-                        # If standalone (not in a trunk), sync L2 settings/stats into ports[port_num] for backward compatibility
                         if port_num in interfaces_dict:
                             p_dict.update(interfaces_dict[port_num])
                         else:
-                            # Port is inside a trunk; clear standalone L2 keys so they don't stay stale
                             for stale_key in (
                                 "admin_state",
                                 "config_speed",
@@ -168,17 +158,35 @@ class KeeplinkCoordinator(DataUpdateCoordinator):
 
                     self.last_general_update = current_time
 
-                    # Build Device Info once MAC is confirmed
-                    if "mac" in data:
-                        self.mac_address = data["mac"]
-                        self.device_info = {
-                            "manufacturer": "Keeplink",
-                            "model": data.get("model", "Unknown Model"),
-                            "sw_version": data.get("firmware", "Unknown"),
-                            "hw_version": data.get("hardware", "Unknown"),
-                        }
+                # --- 2. POE DATA FETCH (Skip if switch is detected as Non-PoE) ---
+                if update_poe and self.has_poe is not False:
+                    poe_sys_data = await self._fetch_page(
+                        ENDPOINT_PSE_SYSTEM, headers, cookies, self._parse_pse_system
+                    )
+                    poe_port_data = await self._fetch_page(
+                        ENDPOINT_PSE_PORT, headers, cookies, self._parse_pse_port
+                    )
+
+                    has_port_rows = bool(poe_port_data and poe_port_data.get("ports"))
+                    has_sys_power = bool(poe_sys_data and "poe_total_power" in poe_sys_data)
+
+                    if has_port_rows:
+                        # Confirmed PoE-capable hardware
+                        self.has_poe = True
+                        data.update(poe_sys_data)
+                        self._deep_merge_ports(data, poe_port_data)
+                        self.last_poe_update = current_time
+                    elif self.has_poe is True:
+                        # Known PoE switch whose PoE controller is still booting
+                        raise UpdateFailed("PoE controller is still booting and hasn't populated port data.")
+                    elif has_sys_power:
+                        # pse_system.cgi responded with power input, so PoE controller exists but ports aren't ready
+                        self.has_poe = True
+                        raise UpdateFailed("PoE controller is still booting and hasn't populated port data.")
                     else:
-                        raise UpdateFailed("MAC address not found. Switch is still booting or auth rejected.")
+                        # Switch is authenticated and serving info/ports, but both PoE endpoints are empty -> Non-PoE model
+                        _LOGGER.info(f"No PoE hardware detected on {self.host} ({data.get('model', 'Unknown')}). Disabling PoE polling.")
+                        self.has_poe = False
 
             return data
 

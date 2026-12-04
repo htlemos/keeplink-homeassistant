@@ -38,8 +38,10 @@ async def async_setup_entry(hass, entry, async_add_entities):
         KeeplinkSensor(coordinator, "netmask", "Netmask", "mdi:subnet-mask"),
         KeeplinkSensor(coordinator, "gateway", "Gateway", "mdi:router"),
         KeeplinkSensor(coordinator, "firmware_date", "Firmware Date", "mdi:calendar-clock"),
-        KeeplinkPoETotalSensor(coordinator),
     ]
+
+    if coordinator.has_poe or "poe_total_power" in coordinator.data:
+        sensors.append(KeeplinkPoETotalSensor(coordinator))
 
     # Check config for Energy generation
     create_total_energy = entry.data.get(CONF_CREATE_TOTAL_ENERGY, False)
