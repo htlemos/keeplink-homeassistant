@@ -5,8 +5,9 @@ Custom component to integrate Keeplink / Horaco / Sodola 2.5G Web Managed Switch
 *Co-piloted by Gemini AI 🤖*
 
 ## Supported Devices
-* KP-9000-9XHPML-X-AC
-* (Likely works with other Realtek-based Web Managed switches)
+* Keeplink KP-9000-9XHPML-X-AC *(PoE)*
+* Horaco ZX-SWTGW218AS *(Non-PoE)*
+* (Likely works with other Realtek-based PoE and Non-PoE Web Managed switches)
 
 ## ✨ Features
 
@@ -24,7 +25,8 @@ This integration transforms your web-managed switch into a fully controllable sm
   * Toggle Flow Control.
   * Dropdown Select to force Speed/Duplex (Auto, 10M, 100M, 1G, 2.5G, 10G for SFP+).
   * *Smart Availability:* Standalone L2 controls for physical ports assigned to an active Trunk Group automatically transition to `Unavailable` so L2 settings are safely governed by the parent Trunk.
-* **Power over Ethernet (PoE) Management:**
+* **Power over Ethernet (PoE) Management (Auto-Detected):**
+  * Automatically detects PoE vs. Non-PoE hardware—gracefully disabling PoE polling and omitting PoE entities on Non-PoE switches (e.g., Horaco ZX-SWTGW218AS).
   * Toggle PoE Power per physical port (remains 100% active even when the port is part of a Trunk Group).
   * Live sensor for Total PoE Power Consumption (W).
   * Individual sensors per port for Power (W), Voltage (V), and Current (mA) (Disabled by default to keep your entity list clean, and always exposed as attributes on each port's Link sensor).
@@ -33,8 +35,8 @@ This integration transforms your web-managed switch into a fully controllable sm
   * A **Clear Statistics** button entity to reset all traffic counters.
   * A **Reboot Device** button to safely restart the switch hardware directly from Home Assistant.
 * **Dual-Polling & Cold-Boot Recovery Engine:**
-  * Separate scan intervals for general switch data and rapid PoE power monitoring.
-  * Built-in MD5 auto-login recovery that automatically unlocks the Realtek web server after power outages and waits for both the main CPU and PoE controller to initialize before loading entities.
+  * Separate scan intervals for general switch data and rapid PoE power monitoring (PoE polling is skipped on Non-PoE models).
+  * Built-in MD5 auto-login recovery that authenticates and loads switch info first after power outages, waiting for the PoE controller to initialize on PoE-capable hardware while allowing Non-PoE switches to load cleanly.
 * **Energy Dashboard Ready (Left Riemann Sum):** Automatically calculates accumulated energy (kWh) from PoE wattage, fully compatible with Home Assistant's Long-Term Statistics (LTS) and Energy Dashboard.
 * **Built-in Utility Meters:** Optionally generate daily, monthly, and yearly cyclical energy sensors for both Total Switch PoE and Per-Port PoE consumption directly from the integration's options.
 * **Clean Device UI:** Entities are smartly sorted into standard **Sensors**, **Controls**, **Configuration**, and **Diagnostic** sections to keep your device page organized.
